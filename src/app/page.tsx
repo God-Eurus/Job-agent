@@ -6,6 +6,60 @@ import { IconUser, IconRefresh, IconCheck, IconCircleDot } from "@/components/ic
 
 export const dynamic = "force-dynamic";
 
+/** "6%" — shown beside counts whose bar is too short to read on its own. */
+function pctOf(value: number, total: number): string {
+  if (!total) return "";
+  const p = (value / total) * 100;
+  return p > 0 && p < 1 ? "<1%" : `${Math.round(p)}%`;
+}
+
+const BAND_TONE: Record<string, string> = {
+  "80+": "bg-ok",
+  "60-79": "bg-accent",
+  "40-59": "bg-warn",
+  "0-39": "bg-line-strong",
+};
+
+/**
+ * Label and count on one line, bar underneath. A side-by-side layout collapsed
+ * the track to 6px inside the narrow three-column cards, because the fixed
+ * label and count widths left flex-1 nothing to grow into.
+ */
+function Bar({
+  label,
+  value,
+  max,
+  tone = "bg-accent",
+  note,
+}: {
+  label: string;
+  value: number;
+  max: number;
+  tone?: string;
+  note?: string;
+}) {
+  const pct = max > 0 ? (value / max) * 100 : 0;
+  return (
+    <div className="px-4 py-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="mono truncate text-[11px] text-ink-muted">{label}</span>
+        <span className="mono shrink-0 text-[11px] tabular-nums text-ink">
+          {value.toLocaleString()}
+          {note && <span className="ml-1.5 text-ink-muted">{note}</span>}
+        </span>
+      </div>
+      <div className="mt-1.5 h-1.5 bg-surface-2">
+        {/* Counts here span three orders of magnitude; a floor keeps a real
+            but tiny value from vanishing into the track. */}
+        <div
+          className={`h-full ${tone}`}
+          style={{ width: value > 0 ? `max(3px, ${pct}%)` : 0 }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const counts = db
     .prepare(
@@ -36,6 +90,46 @@ export default function Dashboard() {
     status: string;
   }>;
 
+  // Score bands, so the shape of the pipeline is visible rather than inferred
+  // from a single "matched" number.
+  const bands = db
+    .prepare(
+      `SELECT CASE
+          WHEN score >= 80 THEN '80+'
+          WHEN score >= 60 THEN '60-79'
+          WHEN score >= 40 THEN '40-59'
+          ELSE '0-39' END AS band,
+        COUNT(*) AS n
+       FROM jobs WHERE score IS NOT NULL GROUP BY band`
+    )
+    .all() as Array<{ band: string; n: number }>;
+
+  const bySource = db
+    .prepare(
+      `SELECT source,
+              COUNT(*) AS n,
+              SUM(CASE WHEN status = 'matched' THEN 1 ELSE 0 END) AS matched
+       FROM jobs GROUP BY source ORDER BY n DESC LIMIT 8`
+    )
+    .all() as Array<{ source: string; n: number; matched: number }>;
+
+  const leadStatus = db
+    .prepare("SELECT status, COUNT(*) AS n FROM leads GROUP BY status ORDER BY n DESC")
+    .all() as Array<{ status: string; n: number }>;
+
+  // Nothing here auto-refreshes, so a board full of months-old postings looks
+  // identical to a fresh one. Say how old it is.
+  const freshness = db
+    .prepare(
+      `SELECT MAX(fetched_at) AS last,
+              SUM(CASE WHEN fetched_at > datetime('now','-7 days') THEN 1 ELSE 0 END) AS week
+       FROM jobs`
+    )
+    .get() as { last: string | null; week: number };
+  const ageDays = freshness.last
+    ? Math.floor((Date.now() - new Date(freshness.last + "Z").getTime()) / 86_400_000)
+    : null;
+
   const { resume, prefs } = getProfile();
   const boards = (prefs?.ghCompanies?.length ?? 0) + (prefs?.leverCompanies?.length ?? 0);
 
@@ -47,6 +141,20 @@ export default function Dashboard() {
     { label: "leads", value: counts.leads, href: "/bizdev" },
     { label: "sent", value: `${sentToday()}/${counts.sent}`, href: "/queue" },
   ];
+
+  const funnel = [
+    { label: "found", value: counts.jobs, tone: "bg-line-strong" },
+    { label: "matched", value: counts.matched, tone: "bg-accent" },
+    { label: "prepped", value: counts.pending, tone: "bg-warn" },
+    { label: "applied", value: counts.applied, tone: "bg-ok" },
+  ];
+
+  const BANDS = ["80+", "60-79", "40-59", "0-39"];
+  const scoredTotal = bands.reduce((t, b) => t + b.n, 0);
+  const bandMap = Object.fromEntries(bands.map((b) => [b.band, b.n]));
+  const bandMax = Math.max(1, ...bands.map((b) => b.n));
+  const sourceMax = Math.max(1, ...bySource.map((s) => s.n));
+  const leadMax = Math.max(1, ...leadStatus.map((l) => l.n));
 
   const steps = [
     { done: Boolean(process.env.ANTHROPIC_API_KEY), label: "Anthropic key", hint: "Parsing, scoring, drafting", required: true },
@@ -80,6 +188,18 @@ export default function Dashboard() {
         </div>
       </header>
 
+      {ageDays !== null && ageDays > 7 && (
+        <div className="flex flex-wrap items-center gap-3 border border-line border-l-2 border-l-warn bg-surface px-4 py-2.5 text-[13px]">
+          <span>
+            Last fetch was <strong className="mono">{ageDays} days</strong> ago. Postings this old
+            are usually filled, and Indeed/LinkedIn links expire.
+          </span>
+          <Link href="/jobs" className="btn-ghost ml-auto">
+            <IconRefresh className="h-3.5 w-3.5" /> Hunt latest
+          </Link>
+        </div>
+      )}
+
       {/* Dense numeric strip — one hairline grid, no card chrome */}
       <section className="grid grid-cols-3 divide-x divide-line border border-line sm:grid-cols-6">
         {stats.map((s) => (
@@ -98,6 +218,95 @@ export default function Dashboard() {
             </div>
           </Link>
         ))}
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <section>
+          <div className="mb-2 flex items-baseline justify-between">
+            <h2 className="label">Pipeline</h2>
+            <span className="mono text-xs text-ink-muted">
+              {counts.jobs > 0 ? `${Math.round((counts.matched / counts.jobs) * 100)}% match rate` : "—"}
+            </span>
+          </div>
+          <div className="card py-1.5">
+            {funnel.map((f) => (
+              <Bar
+                key={f.label}
+                label={f.label}
+                value={f.value}
+                max={counts.jobs}
+                tone={f.tone}
+                note={f.label === "found" ? undefined : pctOf(f.value, counts.jobs)}
+              />
+            ))}
+          </div>
+        </section>
+
+        <section>
+          <div className="mb-2 flex items-baseline justify-between">
+            <h2 className="label">Score spread</h2>
+            <span className="mono text-xs text-ink-muted">60 = match</span>
+          </div>
+          <div className="card py-1.5">
+            {BANDS.map((b) => (
+              <Bar
+                key={b}
+                label={b}
+                value={bandMap[b] ?? 0}
+                max={bandMax}
+                tone={BAND_TONE[b]}
+                note={pctOf(bandMap[b] ?? 0, scoredTotal)}
+              />
+            ))}
+          </div>
+        </section>
+
+        <section>
+          <div className="mb-2 flex items-baseline justify-between">
+            <h2 className="label">Leads</h2>
+            <Link href="/bizdev" className="cursor-pointer text-xs text-ink-muted hover:text-ink">
+              Open →
+            </Link>
+          </div>
+          <div className="card py-1.5">
+            {leadStatus.length === 0 ? (
+              <p className="px-4 py-6 text-[13px] text-ink-muted">No leads yet.</p>
+            ) : (
+              leadStatus.map((l) => (
+                <Bar
+                  key={l.status}
+                  label={l.status}
+                  value={l.n}
+                  max={leadMax}
+                  tone={l.status === "won" ? "bg-ok" : l.status === "pitched" ? "bg-accent" : "bg-ink-muted"}
+                />
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+
+      <section>
+        <div className="mb-2 flex items-baseline justify-between">
+          <h2 className="label">Where jobs come from</h2>
+          <span className="mono text-xs text-ink-muted">total · matched</span>
+        </div>
+        <div className="card py-1.5">
+          {bySource.length === 0 ? (
+            <p className="px-4 py-6 text-[13px] text-ink-muted">Nothing fetched yet.</p>
+          ) : (
+            bySource.map((s) => (
+              <Bar
+                key={s.source}
+                label={s.source}
+                value={s.n}
+                max={sourceMax}
+                tone={s.matched > 0 ? "bg-accent" : "bg-line-strong"}
+                note={`· ${s.matched}`}
+              />
+            ))
+          )}
+        </div>
       </section>
 
       <div className="grid gap-6 lg:grid-cols-5">

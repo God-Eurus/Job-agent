@@ -66,7 +66,12 @@ export default function Bizdev() {
       });
       const d = await res.json();
       if (!res.ok) toast("error", d.error ?? "Search failed");
-      else toast("ok", `${d.inserted} new lead${d.inserted === 1 ? "" : "s"} from ${d.found} found`);
+      else
+        toast(
+          "ok",
+          `${d.inserted} new lead${d.inserted === 1 ? "" : "s"} from ${d.found} found` +
+            (d.duplicates ? ` · ${d.duplicates} skipped as duplicates` : "")
+        );
       // Jump the list to what was just searched rather than leaving the old city up.
       await load(region, category);
     } catch (e) {

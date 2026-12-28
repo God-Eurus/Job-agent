@@ -98,8 +98,28 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "discard") {
-    if (type === "app") db.prepare("UPDATE apps SET status='discarded' WHERE id=?").run(id);
-    else db.prepare("UPDATE emails SET status='discarded' WHERE id=?").run(id);
+    if (type === "app") {
+      const row = db.prepare("SELECT job_id FROM apps WHERE id = ?").get(id) as
+        | { job_id: number }
+        | undefined;
+      db.prepare("UPDATE apps SET status='discarded' WHERE id=?").run(id);
+      // Without this the job stays 'queued' with no draft behind it: Prep and
+      // Skip only render for 'matched', so it became unreachable and kept
+      // inflating the Prepped count. Send it back only if no other draft is
+      // still open for the same job.
+      if (row) {
+        const open = db
+          .prepare(
+            "SELECT 1 FROM apps WHERE job_id = ? AND status IN ('draft','manual','failed') LIMIT 1"
+          )
+          .get(row.job_id);
+        if (!open)
+          db.prepare(
+            `UPDATE jobs SET status = CASE WHEN score >= 60 THEN 'matched' ELSE 'skipped' END
+             WHERE id = ? AND status = 'queued'`
+          ).run(row.job_id);
+      }
+    } else db.prepare("UPDATE emails SET status='discarded' WHERE id=?").run(id);
     return NextResponse.json({ ok: true });
   }
 

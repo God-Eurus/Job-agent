@@ -26,11 +26,46 @@ function placesError(status: number, body: string): Error {
   return new Error(`Places ${status}: ${body.slice(0, 200)}`);
 }
 
+const SOCIAL_STANDIN = /facebook\.com|instagram\.com|wa\.me|linktr\.ee/i;
+
+/**
+ * Dedupe key for a lead's website. Social pages are excluded on purpose: a
+ * dozen unrelated shops can all list facebook.com, and collapsing them would
+ * throw away real leads.
+ */
+export function contactHost(url: string | null | undefined): string | null {
+  if (!url || SOCIAL_STANDIN.test(url)) return null;
+  try {
+    return new URL(url).hostname.replace(/^www\./, "").toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Dedupe key for a phone: digits only, trunk prefix dropped. */
+export function phoneKey(phone: string | null | undefined): string | null {
+  const d = (phone ?? "").replace(/\D/g, "").replace(/^0+/, "");
+  return d.length >= 7 ? d : null;
+}
+
+// Google's primaryTypeDisplayName is sometimes a catch-all that says nothing
+// about the business — 42 of the stored leads sit under "Services". The term
+// the user actually searched is more useful as a filter chip.
+const VAGUE_TYPE = /^(services?|establishment|point of interest|business|store|shop|company|corporate office)$/i;
+
+export function specificCategory(
+  googleType: string | undefined,
+  searched: string
+): string {
+  if (!googleType || VAGUE_TYPE.test(googleType.trim())) return searched;
+  return googleType;
+}
+
 export async function searchBusinesses(opts: {
   region: string;      // "Jaipur, India"
   category: string;    // "restaurants", "gyms", "boutiques"
   maxResults?: number;
-}): Promise<{ found: number; inserted: number }> {
+}): Promise<{ found: number; inserted: number; duplicates: number }> {
   const key = process.env.GOOGLE_PLACES_API_KEY;
   if (!key) throw new Error("GOOGLE_PLACES_API_KEY not set");
 
@@ -71,24 +106,56 @@ export async function searchBusinesses(opts: {
     INSERT OR IGNORE INTO leads (place_id, name, region, category, website, phone, rating, notes)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
+
+  // place_id alone is not enough: Google lists the same business under more
+  // than one id (branches, re-listings), so "Bloom & Brew" landed twice with
+  // one website between them. Match on contact details as well — pitching the
+  // same inbox or number twice is the thing actually worth avoiding.
+  const seenHosts = new Set<string>();
+  const seenPhones = new Set<string>();
+  for (const row of db
+    .prepare("SELECT website, phone FROM leads")
+    .all() as Array<{ website: string | null; phone: string | null }>) {
+    const h = contactHost(row.website);
+    if (h) seenHosts.add(h);
+    const d = phoneKey(row.phone);
+    if (d) seenPhones.add(d);
+  }
+
   let inserted = 0;
+  let duplicates = 0;
   for (const p of places) {
     // Best leads: no website, or a facebook/instagram page standing in for one
     const site = p.websiteUri ?? null;
-    const weak = !site || /facebook\.com|instagram\.com|wa\.me|linktr\.ee/i.test(site);
+    const weak = !site || SOCIAL_STANDIN.test(site);
+    const phone = p.internationalPhoneNumber ?? p.nationalPhoneNumber ?? null;
+
+    const host = contactHost(site);
+    const dial = phoneKey(phone);
+    if ((host && seenHosts.has(host)) || (dial && seenPhones.has(dial))) {
+      duplicates++;
+      continue;
+    }
+
     const r = insert.run(
       p.id,
       p.displayName?.text ?? "Unknown",
       opts.region,
-      p.primaryTypeDisplayName?.text ?? opts.category,
+      specificCategory(p.primaryTypeDisplayName?.text, opts.category),
       site,
-      p.internationalPhoneNumber ?? p.nationalPhoneNumber ?? null,
+      phone,
       p.rating ?? null,
       weak ? "no-or-weak-website" : "has-website"
     );
-    inserted += r.changes;
+    if (r.changes === 0) {
+      duplicates++;
+      continue;
+    }
+    inserted++;
+    if (host) seenHosts.add(host);
+    if (dial) seenPhones.add(dial);
   }
-  return { found: places.length, inserted };
+  return { found: places.length, inserted, duplicates };
 }
 
 // Try to find a contact email on the business's own website (public contact pages only).
