@@ -8,9 +8,9 @@ export const DEFAULT_GREENHOUSE = [
   "stripe", "figma", "databricks", "airbnb", "dropbox", "coinbase", "robinhood",
   "instacart", "reddit", "discord", "asana", "gitlab",
   "cloudflare", "twilio", "pinterest", "lyft", "flexport", "affirm", "brex",
-  "airtable", "amplitude", "mixpanel", "vercel",
+  "airtable", "mixpanel", "vercel",
   "netlify", "elastic", "mongodb",
-  "postman", "circleci", "algolia", "contentful", "groww",
+  "circleci", "algolia", "contentful", "groww",
   // India-market boards, each verified to resolve.
   "razorpaysoftwareprivatelimited", "netradyne",
 ];
@@ -18,8 +18,8 @@ export const DEFAULT_GREENHOUSE = [
 export const DEFAULT_LEVER = ["spotify", "gopuff", "fampay"];
 
 export const DEFAULT_ASHBY = [
-  "openai", "ramp", "linear", "cursor", "perplexity", "runway", "replit",
-  "vanta", "deel", "posthog", "clerk", "mercury", "warp", "modal", "cohere",
+  "openai", "ramp", "linear", "perplexity", "runway", "replit",
+  "vanta", "posthog", "clerk", "mercury", "warp", "modal", "cohere",
   "elevenlabs", "harvey", "sierra", "sarvam",
 ];
 
